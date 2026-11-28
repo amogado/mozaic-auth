@@ -25,9 +25,12 @@ Prérequis : `mozaic-vault` installé. Le compte se crée directement :
 mozaic-auth add pro --email toi@ta-boite.com --provider office365
 mozaic-auth login pro            # ou: login pro --as-android (CA/MAM)
 
-# Gmail — app OAuth Google Cloud requise
-mozaic-auth add perso --email toi@gmail.com --provider gmail \
-    --client-id <id> --client-secret <secret>
+# Gmail — app OAuth Google Cloud requise (voir procédure ci-dessous).
+# Le client secret passe par env ou saisie stdin — JAMAIS en clair sur la
+# ligne de commande (il finirait dans l'historique shell) :
+MOZAIC_AUTH_GMAIL_CLIENT_SECRET=$(pbpaste) \
+  mozaic-auth add perso --email toi@gmail.com --provider gmail --client-id <id>
+mozaic-auth login perso
 
 # IMAP standard (mot de passe via env MOZAIC_AUTH_IMAP_PASSWORD ou stdin)
 mozaic-auth add imap1 --email toi@x.com --provider imap \
@@ -47,6 +50,23 @@ Microsoft verrouille les clients publics first-party (Azure CLI…) — erreur
 
 Pour le mode `--as-android` (CA/MAM), passe le client_id de cette même app
 (ou d'une app « mobile » dédiée) via `--client-id` / `MOZAIC_AUTH_ANDROID_CLIENT_ID`.
+
+## Créer l'app OAuth Google (Gmail) — 5 min
+
+1. [console.cloud.google.com](https://console.cloud.google.com) → crée un projet
+2. **APIs & Services → Library** → active **Gmail API**
+3. **OAuth consent screen** → External (ou Internal si Workspace) → dans
+   *Scopes* ajoute `https://mail.google.com/` → ajoute **ton email comme
+   Test user** (tant que l'app est en « Testing ») → sauvegarde
+4. **Credentials → Create OAuth client ID** → type **« TVs and Limited Input
+   devices »** (active le device flow) → copie le **Client ID**
+5. Le **Client secret** se récupère sur la même page ; colle-le dans ton
+   presse-papiers (`pbpaste`) et utilise la commande `add` ci-dessus avec
+   `MOZAIC_AUTH_GMAIL_CLIENT_SECRET=$(pbpaste)`
+
+Si Google répond `unauthorized_client` / `access_denied` : app encore en mode
+Test sans ton email en Test user, ou Gmail API non activée — le CLI traduit ces
+erreurs (voir `diagnostic_aad`).
 
 ## Commandes
 

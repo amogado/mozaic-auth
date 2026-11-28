@@ -358,6 +358,12 @@ pub fn diagnostic_aad(code: &str) -> String {
         "AADSTS70003" => format!(
             "{base} : grant refusé — le client_id utilisé n'est pas autorisé pour ce scope/tenant. Microsoft a verrouillé les clients publics first-party (Azure CLI, VS Code…) : enregistre ta propre app 'public client' dans Microsoft Entra (portal.azure.com → App registrations → New → redirect http://localhost → API permissions Graph déléguées Mail.ReadWrite Mail.Send User.Read offline_access), puis relance avec --client-id <APP_ID>."
         ),
+        "unauthorized_client" => format!(
+            "{base} : cette app OAuth n'est pas autorisée pour le device flow, ou est en mode 'Test' — ajoute ton email comme Test user dans Google Cloud Console (OAuth consent screen), ou publie l'app."
+        ),
+        "access_denied" => format!(
+            "{base} : consentement refusé — l'app est en mode Test et ton email n'est pas Test user, ou le scope Gmail API n'est pas activé."
+        ),
         autre => format!("{autre} : erreur renvoyée par le serveur d'authentification."),
     }
 }

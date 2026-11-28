@@ -58,7 +58,9 @@ USAGE:
                                                 cree le compte (comptes.json + vault)
                                                 office365: --tenant common (defaut),
                                                   --client-id (defaut: client public Azure CLI)
-                                                gmail: --client-id + --client-secret requis
+                                                gmail: --client-id requis ; secret via env
+                                                  MOZAIC_AUTH_GMAIL_CLIENT_SECRET ou saisie
+                                                  stdin (éviter --client-secret en clair)
                                                 imap: --imap-host --imap-port --smtp-host
                                                   --smtp-port --login requis ; mot de passe via
                                                   env MOZAIC_AUTH_IMAP_PASSWORD ou stdin
@@ -294,10 +296,29 @@ fn cmd_add(a: &Args, ui: &Ui) -> i32 {
                 afficher_erreur(ui, "gmail: --client-id requis (app OAuth Google Cloud)");
                 return 2;
             };
-            let Some(secret) = a.opt("client-secret") else {
-                afficher_erreur(ui, "gmail: --client-secret requis");
-                return 2;
+            // Le client_secret ne doit JAMAIS traîner dans l'historique shell :
+            // --client-secret est déconseillé ; préférer env MOZAIC_AUTH_GMAIL_CLIENT_SECRET
+            // ou la saisie stdin (prompt).
+            let secret = match a.opt("client-secret") {
+                Some(s) => s.to_string(),
+                None => match std::env::var("MOZAIC_AUTH_GMAIL_CLIENT_SECRET") {
+                    Ok(s) if !s.is_empty() => s,
+                    _ => {
+                        eprint!("client secret Google pour {email} : ");
+                        let mut s = String::new();
+                        use std::io::BufRead;
+                        if let Err(e) = std::io::stdin().lock().read_line(&mut s) {
+                            afficher_erreur(ui, &format!("lecture stdin: {e}"));
+                            return 2;
+                        }
+                        s.trim_end().to_string()
+                    }
+                },
             };
+            if secret.is_empty() {
+                afficher_erreur(ui, "gmail: client secret vide, abandon");
+                return 2;
+            }
             if let Err(e) = poser(
                 &mut vault,
                 &format!("{prefix}.client_id"),
@@ -311,7 +332,7 @@ fn cmd_add(a: &Args, ui: &Ui) -> i32 {
             if let Err(e) = poser(
                 &mut vault,
                 &format!("{prefix}.client_secret"),
-                secret,
+                &secret,
                 "client_secret OAuth",
                 &mut cles_posees,
             ) {

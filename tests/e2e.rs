@@ -763,12 +763,12 @@ fn e2e_add_puis_login_puis_remove() {
         ],
     );
     assert_eq!(rc, 2);
-    assert!(err.contains("client-secret"), "{err}");
+    assert!(err.contains("client secret vide"), "{err}");
 
-    // gmail avec client-id + client-secret OK, secret au vault
+    // gmail avec secret via env (jamais sur la ligne de commande) → au vault
     let (rc, _, err) = run(
         &env,
-        &[],
+        &[("MOZAIC_AUTH_GMAIL_CLIENT_SECRET", CANARY.to_string())],
         &[
             "add",
             "g9",
@@ -778,8 +778,6 @@ fn e2e_add_puis_login_puis_remove() {
             "gmail",
             "--client-id",
             "cid-g9",
-            "--client-secret",
-            CANARY,
         ],
     );
     assert_eq!(rc, 0, "{err}");
