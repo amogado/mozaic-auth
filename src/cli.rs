@@ -466,7 +466,7 @@ fn cmd_list(ui: &Ui) -> i32 {
         Ok((comptes, mut vault)) => {
             if comptes.is_empty() {
                 println!(
-                    "{} aucun compte. Cree-en un via mozaic-mailclient (outil MCP add_account).",
+                    "{} aucun compte. Cree-en un via `mozaic-auth add` (voir mozaic-auth help).",
                     ui.info("info:")
                 );
                 return 0;
