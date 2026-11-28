@@ -1,15 +1,28 @@
 //! Client du vault local : spawn `mozaic-vault mcp` en stdio, appels
 //! vault.get / vault.set / vault.delete / vault.list. Les valeurs de secrets
 //! ne vivent que dans ce process (et le trousseau) — jamais loguées.
+//!
+//! Fail-closed : lecture avec timeout (un vault bloqué ne fige pas le CLI) et
+//! les messages d'erreur du vault sont assainis (caractères de contrôle) et
+//! tronqués — on ne réimprime jamais un texte brut reçu du vault.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+use crate::http::assainir_texte;
+
+/// Timeout de lecture d'une réponse du vault.
+const TIMEOUT_VAULT_SECS: u64 = 30;
+/// Tronque les messages d'erreur reçus du vault.
+const TAILLE_ERREUR_VAULT: usize = 200;
 
 pub struct Vault {
     child: Child,
     stdin: std::process::ChildStdin,
-    stdout: BufReader<std::process::ChildStdout>,
+    rx: Receiver<Value>,
     prochain_id: u64,
 }
 
@@ -26,10 +39,22 @@ impl Vault {
             .map_err(|e| format!("mozaic-vault introuvable ({binaire}): {e}"))?;
         let stdin = child.stdin.take().ok_or("stdin vault indisponible")?;
         let stdout = child.stdout.take().ok_or("stdout vault indisponible")?;
+        // Thread lecteur : découpe stdout en lignes JSON et pousse sur le channel.
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut lignes = BufReader::new(stdout).lines();
+            while let Some(Ok(ligne)) = lignes.next() {
+                if let Ok(msg) = serde_json::from_str::<Value>(ligne.trim())
+                    && tx.send(msg).is_err()
+                {
+                    break;
+                }
+            }
+        });
         let mut v = Vault {
             child,
             stdin,
-            stdout: BufReader::new(stdout),
+            rx,
             prochain_id: 1,
         };
         v.appeler(
@@ -54,21 +79,32 @@ impl Vault {
         self.stdin
             .flush()
             .map_err(|e| format!("vault flush: {e}"))?;
-        let mut ligne = String::new();
         loop {
-            ligne.clear();
-            let n = self
-                .stdout
-                .read_line(&mut ligne)
-                .map_err(|e| format!("vault stdout: {e}"))?;
-            if n == 0 {
-                return Err("vault a fermé stdout".into());
-            }
-            let msg: Value = serde_json::from_str(ligne.trim())
-                .map_err(|e| format!("vault réponse invalide: {e}"))?;
+            let msg = match self
+                .rx
+                .recv_timeout(Duration::from_secs(TIMEOUT_VAULT_SECS))
+            {
+                Ok(m) => m,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(format!(
+                        "vault ne répond plus ({methode}, timeout {TIMEOUT_VAULT_SECS}s)"
+                    ));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("vault a fermé stdout".into());
+                }
+            };
             if msg.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(err) = msg.get("error") {
-                    return Err(format!("vault {methode}: {err}"));
+                    // On n'affiche que le code d'erreur, jamais le message brut
+                    // (un vault corrompu ne doit pas pouvoir exfiltrer via ses erreurs).
+                    let code = err
+                        .get("code")
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "inconnu".into());
+                    return Err(format!(
+                        "vault {methode} a répondu une erreur (code {code})"
+                    ));
                 }
                 return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
             }
@@ -87,7 +123,12 @@ impl Vault {
             .unwrap_or("")
             .to_string();
         if is_err {
-            return Err(texte);
+            // Texte d'erreur du vault : assaini + tronqué, jamais brut.
+            let t: String = assainir_texte(&texte)
+                .chars()
+                .take(TAILLE_ERREUR_VAULT)
+                .collect();
+            return Err(format!("vault {outil}: {t}"));
         }
         Ok(res)
     }
@@ -102,7 +143,8 @@ impl Vault {
             .and_then(|c| c.get("text"))
             .and_then(Value::as_str)
             .ok_or("vault.get: réponse sans texte")?;
-        let v: Value = serde_json::from_str(texte).map_err(|_| texte.to_string())?;
+        let v: Value = serde_json::from_str(texte)
+            .map_err(|_| "vault.get: la valeur n'est pas une chaîne JSON".to_string())?;
         v.as_str()
             .map(str::to_string)
             .ok_or_else(|| "vault.get: la valeur n'est pas une chaîne".to_string())

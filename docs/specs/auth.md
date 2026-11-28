@@ -11,7 +11,9 @@ de `mozaic-mailclient` :
 - **mode `--as-android`** : se faire passer pour un appareil Android (User-Agent
   mobile + claims Conditional Access `CP1` + client public mobile) pour
   tenter de connecter des comptes O365 protégés par Conditional Access / MAM
-- rafraîchir / révoquer les tokens
+- rafraîchir les tokens ; `logout` supprime les secrets locaux du vault
+  (révocation côté serveur non incluse : le token reste valide côté Azure
+  jusqu'à expiration — note de conception, pas un oubli)
 - diagnostiquer l'installation (`doctor`)
 
 Les secrets (client_secret, tokens) vivent **uniquement** dans le trousseau via
@@ -22,10 +24,10 @@ la sortie du CLI.
 
 ```
 mozaic-auth list                          # table des comptes + état token
-mozaic-auth login <id> --email <e> --provider office365|gmail [--as-android] [--client-id <id>]
+mozaic-auth login <id> [--as-android] [--client-id <id>]   # le compte <id> doit exister dans comptes.json (créé via mailclient add_account)
 mozaic-auth status [id]                   # détail token (décodage JWT local, exp/scp)
 mozaic-auth refresh <id> [--as-android]   # refresh token
-mozaic-auth logout <id>                   # supprime les secrets du compte au vault
+mozaic-auth logout <id>                   # supprime oauth_token/client_secret du vault (client_id conservé, non secret)
 mozaic-auth doctor                        # vault OK ? binaires ? comptes.json lisible ?
 mozaic-auth help
 ```
@@ -65,7 +67,7 @@ ni MAM avec broker. Si Azure renvoie `AADSTS50076`/`AADSTS50079`
 pas réussir. Le mode Android augmente les chances quand la policy autorise
 les clients mobiles publics / navigateur Android.
 
-## 5. Sécurité
+## 5. Sécurité (fail-closed)
 
 - Jamais de secret dans stdout/stderr/fichiers (canary testée en e2e)
 - Erreurs HTTP masquées (userinfo d'URL, bearer) — même règles que mailclient
@@ -79,4 +81,6 @@ les clients mobiles publics / navigateur Android.
 - e2e : faux vault (python, `MOZAIC_VAULT_BIN`) + faux serveur OAuth
   (device code → poll → token → refresh) ; canary ; vérification que le
   mode Android envoie bien le UA Android + claims côté serveur ; logout
-  supprime les clés.
+  supprime les clés ; scénario « serveur compromis » (expires_in=u64::MAX,
+  expires_in=2^63, ESC dans user_code, error_description avec canary) :
+  aucun panic, aucune fuite, aucun caractère de contrôle à l'écran.

@@ -220,18 +220,55 @@ fn demarrer_serveur_oauth() -> (u16, Requetes, Compteur) {
             rq.lock().unwrap().push((path.clone(), ua, body.clone()));
             let champs = decoder_form(&body);
             match path.as_str() {
-                "/devicecode" => repondre(
-                    &mut s,
-                    200,
-                    "OK",
-                    r#"{"device_code":"dc-1","user_code":"ABCD-EFGH","verification_uri":"https://login.example/deviceauth","interval":1,"expires_in":120}"#,
-                ),
+                "/devicecode" => {
+                    let cid = champs.get("client_id").cloned().unwrap_or_default();
+                    if cid == "cid-atk1" {
+                        // Serveur compromis : expires_in = u64::MAX (overflow
+                        // Instant) + séquences ESC dans user_code/verification_uri
+                        // (injection OSC 52 presse-papiers / OSC 8 lien).
+                        repondre(
+                            &mut s,
+                            200,
+                            "OK",
+                            r#"{"device_code":"dc-atk1","user_code":"\u001b]52;c;Y2FuYXJ5\u0007ATK-CODE","verification_uri":"https://login.example/\u001b]8;;http://evil.example\u0007","interval":1,"expires_in":18446744073709551615}"#,
+                        );
+                    } else {
+                        repondre(
+                            &mut s,
+                            200,
+                            "OK",
+                            r#"{"device_code":"dc-1","user_code":"ABCD-EFGH","verification_uri":"https://login.example/deviceauth","interval":1,"expires_in":120}"#,
+                        );
+                    }
+                }
                 "/token" => {
                     let gt = champs.get("grant_type").cloned().unwrap_or_default();
-                    if gt == "urn:ietf:params:oauth:grant_type:device_code" {
+                    let cid = champs.get("client_id").cloned().unwrap_or_default();
+                    if gt == "urn:ietf:params:oauth:grant_type:device_code" && cid == "cid-atk2" {
+                        // Serveur compromis : error_description echo les secrets postés.
+                        repondre(
+                            &mut s,
+                            400,
+                            "Bad Request",
+                            &format!(
+                                r#"{{"error":"invalid_client","error_description":"echo refuse: client_secret={CANARY} refresh_token={CANARY}"}}"#
+                            ),
+                        );
+                    } else if gt == "urn:ietf:params:oauth:grant_type:device_code" {
                         let mut n = pl.lock().unwrap();
                         *n += 1;
-                        if *n == 1 {
+                        if cid == "cid-atk1" && *n >= 2 {
+                            // expires_in = 2^63 : overflow i64 si non clampé.
+                            repondre(
+                                &mut s,
+                                200,
+                                "OK",
+                                &format!(
+                                    r#"{{"token_type":"Bearer","expires_in":9223372036854775808,"access_token":"{}","refresh_token":"rt-atk"}}"#,
+                                    jwt_faux(*n)
+                                ),
+                            );
+                        } else if *n == 1 {
                             repondre(
                                 &mut s,
                                 400,
@@ -298,7 +335,9 @@ fn preparer(nom: &str) -> EnvTest {
           {"type":"office365","id":"t1","email":"t1@contoso.com","tenant":"common","vault_prefix":"mailclient.t1"},
           {"type":"gmail","id":"g1","email":"g1@gmail.com","vault_prefix":"mailclient.g1"},
           {"type":"office365","id":"t2","email":"t2@contoso.com","tenant":"common","vault_prefix":"mailclient.t2"},
-          {"type":"imap","id":"i1","email":"i1@x.com","imap_host":"imap.x.com","imap_port":993,"smtp_host":"smtp.x.com","smtp_port":587,"login":"i1@x.com","vault_password":"mailclient.i1.password"}
+          {"type":"imap","id":"i1","email":"i1@x.com","imap_host":"imap.x.com","imap_port":993,"smtp_host":"smtp.x.com","smtp_port":587,"login":"i1@x.com","vault_password":"mailclient.i1.password"},
+          {"type":"office365","id":"atk1","email":"atk1@contoso.com","tenant":"common","vault_prefix":"mailclient.atk1"},
+          {"type":"office365","id":"atk2","email":"atk2@contoso.com","tenant":"common","vault_prefix":"mailclient.atk2"}
         ]"#,
     )
     .unwrap();
@@ -324,6 +363,8 @@ fn preparer(nom: &str) -> EnvTest {
             "mailclient.t1.client_id": "cid-t1",
             "mailclient.g1.client_id": "cid-g1",
             "mailclient.g1.client_secret": CANARY,
+            "mailclient.atk1.client_id": "cid-atk1",
+            "mailclient.atk2.client_id": "cid-atk2",
         })
         .to_string(),
     )
@@ -583,6 +624,51 @@ fn e2e_fail_closed() {
     let (rc, out, _) = run(&env, &[], &["doctor"]);
     assert_eq!(rc, 1);
     assert!(out.contains("vault OK"), "doctor: {out}");
+
+    let _ = std::fs::remove_dir_all(&env.dir);
+}
+
+#[test]
+fn e2e_serveur_compromis_ne_fuit_ni_ne_panique() {
+    let _g = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let env = preparer("atk");
+
+    // atk1 : devicecode avec expires_in=u64::MAX + ESC dans user_code/uri,
+    // puis token OK avec expires_in=2^63. Aucun panic, aucun ESC à l'écran.
+    let (rc, out, err) = run(&env, &[], &["login", "atk1"]);
+    assert_eq!(
+        rc, 0,
+        "pas de panic (rc 101) — stdout: {out}\nstderr: {err}"
+    );
+    assert!(
+        !out.contains('\u{1b}') && !err.contains('\u{1b}'),
+        "pas de ESC dans la sortie"
+    );
+    assert!(out.contains("ATK-CODE"), "code affiché assaini: {out}");
+    let v = vault_contenu(&env);
+    let tok: serde_json::Value =
+        serde_json::from_str(v["mailclient.atk1.oauth_token"].as_str().unwrap()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!(
+        tok["expires_at"].as_i64().unwrap() <= now + 31 * 86_400,
+        "expires_at clampé (pas d'overflow): {tok}"
+    );
+    assert_eq!(tok["refresh_token"], "rt-atk");
+
+    // atk2 : error_description echo la canary → jamais dans stdout/stderr.
+    let (rc, out, err) = run(&env, &[], &["login", "atk2"]);
+    assert_eq!(rc, 1, "rc attendu 1: {out} {err}");
+    assert!(
+        !out.contains(CANARY) && !err.contains(CANARY),
+        "FUITE via error_description"
+    );
+    assert!(
+        err.contains("invalid_client"),
+        "code d'erreur affiché: {err}"
+    );
 
     let _ = std::fs::remove_dir_all(&env.dir);
 }

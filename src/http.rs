@@ -86,7 +86,7 @@ impl Http {
             return Err(Erreur(format!(
                 "HTTP {statut} depuis {} : {}",
                 masquer_url(url),
-                texte.chars().take(300).collect::<String>()
+                assainir_texte(&texte).chars().take(300).collect::<String>()
             )));
         }
         if texte.trim().is_empty() {
@@ -95,6 +95,15 @@ impl Http {
         serde_json::from_str(&texte)
             .map_err(|e| Erreur(format!("JSON illisible depuis {} : {e}", masquer_url(url))))
     }
+}
+
+/// Assainit un texte d'origine externe avant affichage terminal : tout
+/// caractère de contrôle (C0/C1/DEL, dont ESC — protège contre les injections
+/// OSC 52 presse-papiers / OSC 8 hyperlien) devient '?'.
+pub fn assainir_texte(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
 }
 
 /// Retire le userinfo d'une URL (jamais de secret dans un message d'erreur).
@@ -180,5 +189,13 @@ mod tests {
         assert!(valider_url_https("https://login.microsoftonline.com/x", "u").is_ok());
         assert!(valider_url_https("http://127.0.0.1:8899/token", "u").is_ok());
         assert!(valider_url_https("http://evil.example/token", "u").is_err());
+    }
+
+    #[test]
+    fn assainir_texte_controle() {
+        assert_eq!(assainir_texte("abc"), "abc");
+        assert_eq!(assainir_texte("a\x1b]52;c;base64\x07b"), "a?]52;c;base64?b");
+        assert_eq!(assainir_texte("a\r\nb"), "a??b");
+        assert!(!assainir_texte("\u{1b}[31m").contains('\u{1b}'));
     }
 }

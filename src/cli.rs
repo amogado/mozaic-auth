@@ -43,6 +43,13 @@ impl Ui {
     }
 }
 
+/// Affiche une erreur en stderr, assainie (jamais de caractères de contrôle
+/// venus de l'extérieur — serveur OAuth, vault, URL) et tronquée.
+fn afficher_erreur(ui: &Ui, e: &str) {
+    let t: String = crate::http::assainir_texte(e).chars().take(400).collect();
+    eprintln!("{} {t}", ui.err("erreur:"));
+}
+
 pub fn usage() -> String {
     "mozaic-auth — gere les authentifications des comptes mailclient
 
@@ -112,7 +119,8 @@ pub fn executer(args: &[String], ui: &Ui) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("{} {e}\n\n{}", ui.err("erreur:"), usage());
+            afficher_erreur(ui, &e);
+            eprintln!("\n{}", usage());
             2
         }
         Ok(a) => match a.commande.as_str() {
@@ -204,7 +212,7 @@ fn cmd_list(ui: &Ui) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("{} {e}", ui.err("erreur:"));
+            afficher_erreur(ui, &e.to_string());
             1
         }
     }
@@ -217,7 +225,11 @@ fn cmd_status(a: &Args, ui: &Ui) -> i32 {
                 Some(id) => match comptes::trouver(&comptes, id) {
                     Some(c) => vec![c],
                     None => {
-                        eprintln!("{} compte '{id}' inconnu", ui.err("erreur:"));
+                        eprintln!(
+                            "{} compte '{}' inconnu",
+                            ui.err("erreur:"),
+                            crate::http::assainir_texte(id)
+                        );
                         return 1;
                     }
                 },
@@ -277,7 +289,7 @@ fn cmd_status(a: &Args, ui: &Ui) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("{} {e}", ui.err("erreur:"));
+            afficher_erreur(ui, &e.to_string());
             1
         }
     }
@@ -289,7 +301,7 @@ fn cmd_login(a: &Args, ui: &Ui) -> i32 {
             let c = match trouver_compte(&comptes, a) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("{} {e}", ui.err("erreur:"));
+                    afficher_erreur(ui, &e.to_string());
                     return 1;
                 }
             };
@@ -297,7 +309,7 @@ fn cmd_login(a: &Args, ui: &Ui) -> i32 {
                 eprintln!(
                     "{} le compte '{}' est IMAP (mot de passe au vault), pas OAuth2.",
                     ui.err("erreur:"),
-                    c.id()
+                    crate::http::assainir_texte(c.id())
                 );
                 return 1;
             };
@@ -314,10 +326,11 @@ fn cmd_login(a: &Args, ui: &Ui) -> i32 {
                 );
                 return 1;
             }
-            let client_id = if a.as_android {
-                oauth::client_id_android(&client_id)
-            } else {
-                client_id
+            // Priorité : --client-id explicite > env android > client_id du vault.
+            let client_id = match (&a.client_id, a.as_android) {
+                (Some(c), _) => c.clone(),
+                (None, true) => oauth::client_id_android(&client_id),
+                (None, false) => client_id,
             };
             let flux = match c.provider() {
                 "office365" => oauth::config_microsoft(c.tenant(), &client_id),
@@ -333,7 +346,7 @@ fn cmd_login(a: &Args, ui: &Ui) -> i32 {
             let flux = match flux {
                 Ok(f) => f,
                 Err(e) => {
-                    eprintln!("{} {e}", ui.err("erreur:"));
+                    afficher_erreur(ui, &e.to_string());
                     return 1;
                 }
             };
@@ -349,7 +362,7 @@ fn cmd_login(a: &Args, ui: &Ui) -> i32 {
             let dc = match oauth::demander_device_code(&flux, &http, a.as_android) {
                 Ok(d) => d,
                 Err(e) => {
-                    eprintln!("{} {e}", ui.err("erreur:"));
+                    afficher_erreur(ui, &e.to_string());
                     return 1;
                 }
             };
@@ -359,28 +372,34 @@ fn cmd_login(a: &Args, ui: &Ui) -> i32 {
                 ui.etape(2, 3, "valide ce code dans ton navigateur :")
             );
             println!();
-            println!("    code     : {}", ui.fort(&dc.user_code));
-            println!("    adresse  : {}", ui.info(&dc.verification_uri));
+            println!(
+                "    code     : {}",
+                ui.fort(&crate::http::assainir_texte(&dc.user_code))
+            );
+            println!(
+                "    adresse  : {}",
+                ui.info(&crate::http::assainir_texte(&dc.verification_uri))
+            );
             println!();
             println!("  {}", ui.etape(3, 3, "en attente de validation…"));
             let mut etat = |msg: &str| println!("    {msg}");
             let token = match oauth::poller_token(&flux, &http, &dc, a.as_android, &mut etat) {
                 Ok(t) => t,
                 Err(e) => {
-                    eprintln!("{} {e}", ui.err("erreur:"));
+                    afficher_erreur(ui, &e.to_string());
                     return 1;
                 }
             };
             let cle = format!("{prefix}.oauth_token");
             if let Err(e) = vault.set(&cle, &token.to_json(), "token OAuth mailclient") {
-                eprintln!("{} ecriture vault impossible: {e}", ui.err("erreur:"));
+                afficher_erreur(ui, &format!("ecriture vault impossible: {e}"));
                 return 1;
             }
             println!(
                 "  {} token stocké au vault ({}) — valide {} min, refresh {}",
                 ui.ok("OK"),
                 cle,
-                (token.expires_at - maintenant()) / 60,
+                ((token.expires_at - maintenant()).max(0)) / 60,
                 if token.refresh_token.is_some() {
                     "présent"
                 } else {
@@ -397,7 +416,7 @@ fn cmd_login(a: &Args, ui: &Ui) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("{} {e}", ui.err("erreur:"));
+            afficher_erreur(ui, &e.to_string());
             1
         }
     }
@@ -409,7 +428,7 @@ fn cmd_refresh(a: &Args, ui: &Ui) -> i32 {
             let c = match trouver_compte(&comptes, a) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("{} {e}", ui.err("erreur:"));
+                    afficher_erreur(ui, &e.to_string());
                     return 1;
                 }
             };
@@ -438,10 +457,11 @@ fn cmd_refresh(a: &Args, ui: &Ui) -> i32 {
                 .clone()
                 .or_else(|| vault.get(&format!("{prefix}.client_id")).ok())
                 .unwrap_or_default();
-            let client_id = if a.as_android {
-                oauth::client_id_android(&client_id)
-            } else {
-                client_id
+            // Priorité : --client-id explicite > env android > client_id du vault.
+            let client_id = match (&a.client_id, a.as_android) {
+                (Some(c), _) => c.clone(),
+                (None, true) => oauth::client_id_android(&client_id),
+                (None, false) => client_id,
             };
             let flux = match c.provider() {
                 "office365" => oauth::config_microsoft(c.tenant(), &client_id),
@@ -457,7 +477,7 @@ fn cmd_refresh(a: &Args, ui: &Ui) -> i32 {
             let flux = match flux {
                 Ok(f) => f,
                 Err(e) => {
-                    eprintln!("{} {e}", ui.err("erreur:"));
+                    afficher_erreur(ui, &e.to_string());
                     return 1;
                 }
             };
@@ -465,25 +485,25 @@ fn cmd_refresh(a: &Args, ui: &Ui) -> i32 {
             match oauth::refresher(&flux, &http, &refresh, a.as_android) {
                 Ok(t) => {
                     if let Err(e) = vault.set(&cle, &t.to_json(), "token OAuth mailclient") {
-                        eprintln!("{} ecriture vault: {e}", ui.err("erreur:"));
+                        afficher_erreur(ui, &format!("ecriture vault: {e}"));
                         return 1;
                     }
                     println!(
                         "{} token rafraichi pour '{}' — valide {} min",
                         ui.ok("OK"),
                         c.id(),
-                        (t.expires_at - maintenant()) / 60
+                        ((t.expires_at - maintenant()).max(0)) / 60
                     );
                     0
                 }
                 Err(e) => {
-                    eprintln!("{} {e}", ui.err("erreur:"));
+                    afficher_erreur(ui, &e.to_string());
                     1
                 }
             }
         }
         Err(e) => {
-            eprintln!("{} {e}", ui.err("erreur:"));
+            afficher_erreur(ui, &e.to_string());
             1
         }
     }
@@ -495,7 +515,7 @@ fn cmd_logout(a: &Args, ui: &Ui) -> i32 {
             let c = match trouver_compte(&comptes, a) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("{} {e}", ui.err("erreur:"));
+                    afficher_erreur(ui, &e.to_string());
                     return 1;
                 }
             };
@@ -506,7 +526,7 @@ fn cmd_logout(a: &Args, ui: &Ui) -> i32 {
                     let cle = format!("{prefix}.{suffixe}");
                     if vault.existe(&cle) {
                         if let Err(e) = vault.delete(&cle) {
-                            eprintln!("{} suppression {cle}: {e}", ui.err("erreur:"));
+                            afficher_erreur(ui, &format!("suppression {cle}: {e}"));
                             return 1;
                         }
                         supprimes += 1;
@@ -534,7 +554,7 @@ fn cmd_logout(a: &Args, ui: &Ui) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("{} {e}", ui.err("erreur:"));
+            afficher_erreur(ui, &e.to_string());
             1
         }
     }
