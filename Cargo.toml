@@ -1,0 +1,24 @@
+[package]
+name = "mozaic-auth"
+version = "0.1.0"
+edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "CLI d'authentification mozaic : gere les tokens OAuth2 des comptes mailclient (device flow, mode Android pour Conditional Access/MAM) — secrets via mozaic-vault"
+repository = "https://github.com/amogado/mozaic-auth"
+readme = "README.md"
+keywords = ["oauth2", "cli", "mozaic", "microsoft", "android"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+base64 = "0.22"
+
+[[bin]]
+name = "mozaic-auth"
+path = "src/main.rs"
+
+[lib]
+name = "mozaic_auth"
+path = "src/lib.rs"
