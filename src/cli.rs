@@ -266,6 +266,12 @@ fn cmd_add(a: &Args, ui: &Ui) -> i32 {
                 .client_id
                 .clone()
                 .unwrap_or_else(|| CLIENT_ID_AZURE_CLI.to_string());
+            if a.client_id.is_none() {
+                println!(
+                    "{} office365 sans --client-id : client public Azure CLI par défaut — Microsoft peut le refuser (AADSTS70003) selon le tenant. App publique Entra recommandée, puis --client-id <APP_ID>.",
+                    ui.info("note:")
+                );
+            }
             if let Err(e) = poser(
                 &mut vault,
                 &format!("{prefix}.client_id"),

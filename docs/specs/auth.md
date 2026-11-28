@@ -61,6 +61,15 @@ les clés vault du compte :
 Le token est écrit sous `mailclient.<id>.oauth_token` → mozaic-mailclient
 l'utilise tel quel, aucune étape supplémentaire.
 
+### O365 : enregistrer une app publique Entra (recommandé)
+
+Les clients publics first-party (Azure CLI `04b07795-…`) sont refusés par
+beaucoup de tenants → `AADSTS70003`. Procédure : portal.azure.com → Entra ID →
+App registrations → New → redirect `http://localhost` (public client) → API
+permissions Graph déléguées (Mail.ReadWrite Mail.Send User.Read
+offline_access) → puis `--client-id <APP_ID>`. Le scope est overridable via
+`MOZAIC_AUTH_MS_SCOPE`.
+
 ## 4. Mode Android (Conditional Access / MAM)
 
 `--as-android` transforme la requête OAuth2 :

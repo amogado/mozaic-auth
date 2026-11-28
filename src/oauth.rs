@@ -43,7 +43,8 @@ pub fn config_microsoft(tenant: &str, client_id: &str) -> Res<FluxOAuth> {
         token_url: token,
         client_id: client_id.to_string(),
         client_secret: None, // client public (device flow MS)
-        scope: "offline_access Mail.ReadWrite Mail.Send User.Read".to_string(),
+        scope: std::env::var("MOZAIC_AUTH_MS_SCOPE")
+            .unwrap_or_else(|_| "offline_access Mail.ReadWrite Mail.Send User.Read".to_string()),
     })
 }
 
@@ -354,6 +355,9 @@ pub fn diagnostic_aad(code: &str) -> String {
         "invalid_client" => {
             format!("{base} : client_id/client_secret invalide pour ce endpoint.")
         }
+        "AADSTS70003" => format!(
+            "{base} : grant refusé — le client_id utilisé n'est pas autorisé pour ce scope/tenant. Microsoft a verrouillé les clients publics first-party (Azure CLI, VS Code…) : enregistre ta propre app 'public client' dans Microsoft Entra (portal.azure.com → App registrations → New → redirect http://localhost → API permissions Graph déléguées Mail.ReadWrite Mail.Send User.Read offline_access), puis relance avec --client-id <APP_ID>."
+        ),
         autre => format!("{autre} : erreur renvoyée par le serveur d'authentification."),
     }
 }
@@ -382,6 +386,8 @@ mod tests {
             assert!(d.contains(code), "{d}");
         }
         assert!(diagnostic_aad("AADSTS50076").contains("device flow"));
+        let d = diagnostic_aad("AADSTS70003");
+        assert!(d.contains("AADSTS70003") && d.contains("Entra"), "{d}");
         // Jamais de description du serveur dans le diagnostic (fail-closed).
         let d = diagnostic_aad("AADSTS50076");
         assert!(!d.contains("secret"), "{d}");

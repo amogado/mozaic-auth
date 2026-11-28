@@ -34,9 +34,19 @@ mozaic-auth add imap1 --email toi@x.com --provider imap \
     --imap-host imap.x.com --smtp-host smtp.x.com --login toi@x.com
 ```
 
-Pour O365, `--client-id` permet d'utiliser sa propre app Azure (utile si le
-tenant bloque les clients publics, ou pour le mode `--as-android` avec le
-client_id mobile de l'app).
+Pour O365, `--client-id` permet d'utiliser sa propre app Azure. **Recommandé** :
+Microsoft verrouille les clients publics first-party (Azure CLI…) — erreur
+`AADSTS70003`. Enregistre une app « public client » dans Entra :
+
+1. portal.azure.com → Microsoft Entra ID → **App registrations** → New
+2. Nom : `mozaic-mailclient` ; redirect URI : `http://localhost` (client public)
+3. **API permissions** → Microsoft Graph → **Delegated** → `Mail.ReadWrite`,
+   `Mail.Send`, `User.Read`, `offline_access` (le tenant peut exiger le
+   consentement admin)
+4. `mozaic-auth remove pro` puis `mozaic-auth add pro --email … --client-id <APP_ID>`
+
+Pour le mode `--as-android` (CA/MAM), passe le client_id de cette même app
+(ou d'une app « mobile » dédiée) via `--client-id` / `MOZAIC_AUTH_ANDROID_CLIENT_ID`.
 
 ## Commandes
 
