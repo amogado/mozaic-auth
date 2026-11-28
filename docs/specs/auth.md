@@ -70,6 +70,20 @@ permissions Graph déléguées (Mail.ReadWrite Mail.Send User.Read
 offline_access) → puis `--client-id <APP_ID>`. Le scope est overridable via
 `MOZAIC_AUTH_MS_SCOPE`.
 
+### Device compliant : ce qui est possible ou pas (lu à ton encontre, bivwak.com)
+
+- « App device compliant » n'existe pas dans Entra. Il y a (a) **device
+  compliant** = le Mac est enrôlé Intune/Entra join, prouvé uniquement via le
+  broker SSO (PRT) — jamais via un device flow headless, même si le Mac est
+  compliant : Azure ne peut pas lier le token au device → AADSTS50076/50079 ;
+  et (b) **app protection / MAM** = apps mobiles avec broker → d'où --as-android.
+- Pistes réalistes : policy « MFA » seule (validation navigateur avec MFA) ;
+  Mac enregistré dans Entra + CA « compliant OR registered » (broker seul en
+  profite) ; exempter le client_id de l'app de la CA ; ou CA « app protection »
+  ciblée que --as-android peut satisfaire.
+- Broker SSO (MSAL + PRT) = seul vrai passage « compliant device » pour un CLI
+  sur Mac, mais hors device flow : chantier séparé si besoin.
+
 ## 4. Mode Android (Conditional Access / MAM)
 
 `--as-android` transforme la requête OAuth2 :
