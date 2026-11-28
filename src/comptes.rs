@@ -101,6 +101,32 @@ pub fn trouver<'a>(comptes: &'a [Compte], id: &str) -> Option<&'a Compte> {
     comptes.iter().find(|c| c.id() == id)
 }
 
+/// id de compte valide : pas de traversal, pas de caractères de contrôle.
+pub fn id_valide(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('.')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Écrit comptes.json de façon atomique (tmp + rename). Un fichier illisible
+/// est une erreur : on n'écrase jamais une config qu'on n'a pas comprise.
+pub fn ecrire(root: &Path, comptes: &[Compte]) -> Result<(), String> {
+    std::fs::create_dir_all(root)
+        .map_err(|e| format!("création de {} impossible: {e}", root.display()))?;
+    let chemin = root.join("comptes.json");
+    let tmp = root.join("comptes.json.tmp");
+    let json = serde_json::to_string_pretty(comptes)
+        .map_err(|e| format!("sérialisation comptes.json: {e}"))?;
+    std::fs::write(&tmp, format!("{json}\n"))
+        .map_err(|e| format!("écriture de {} impossible: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &chemin)
+        .map_err(|e| format!("remplacement de {} impossible: {e}", chemin.display()))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +147,38 @@ mod tests {
         );
         assert_eq!(trouver(&comptes, "i1").unwrap().vault_prefix(), None);
         assert!(trouver(&comptes, "zz").is_none());
+    }
+
+    #[test]
+    fn id_validation() {
+        assert!(id_valide("pro"));
+        assert!(id_valide("a-b_c.d"));
+        assert!(!id_valide(""));
+        assert!(!id_valide("../evil"));
+        assert!(!id_valide("a/b"));
+        assert!(!id_valide(".cache"));
+        assert!(!id_valide("a b"));
+        assert!(!id_valide(&"x".repeat(65)));
+    }
+
+    #[test]
+    fn ecrire_puis_relire() {
+        let dir = std::env::temp_dir().join(format!("mozaic-auth-ecriture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let comptes = vec![Compte::Office365(Office365 {
+            id: "t9".into(),
+            email: "t9@x.com".into(),
+            tenant: "common".into(),
+            vault_prefix: "mailclient.t9".into(),
+        })];
+        ecrire(&dir, &comptes).unwrap();
+        let relus = charger(&dir).unwrap();
+        assert_eq!(relus.len(), 1);
+        assert_eq!(relus[0].id(), "t9");
+        // réécriture remplace proprement
+        ecrire(&dir, &comptes).unwrap();
+        assert_eq!(charger(&dir).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

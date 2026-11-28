@@ -18,13 +18,32 @@ cargo install --path .          # ou: cargo install mozaic-auth (crates.io)
 mozaic-auth doctor              # vérifie vault + comptes.json + mailclient
 ```
 
-Prérequis : `mozaic-vault` installé et un compte créé via mozaic-mailclient
-(outil MCP `add_account`), qui dépose `client_id` (et `client_secret` pour
-Gmail) au vault.
+Prérequis : `mozaic-vault` installé. Le compte se crée directement :
+
+```sh
+# Office 365 — aucune app à enregistrer : client public Azure CLI par défaut
+mozaic-auth add pro --email toi@ta-boite.com --provider office365
+mozaic-auth login pro            # ou: login pro --as-android (CA/MAM)
+
+# Gmail — app OAuth Google Cloud requise
+mozaic-auth add perso --email toi@gmail.com --provider gmail \
+    --client-id <id> --client-secret <secret>
+
+# IMAP standard (mot de passe via env MOZAIC_AUTH_IMAP_PASSWORD ou stdin)
+mozaic-auth add imap1 --email toi@x.com --provider imap \
+    --imap-host imap.x.com --smtp-host smtp.x.com --login toi@x.com
+```
+
+Pour O365, `--client-id` permet d'utiliser sa propre app Azure (utile si le
+tenant bloque les clients publics, ou pour le mode `--as-android` avec le
+client_id mobile de l'app).
 
 ## Commandes
 
 ```
+mozaic-auth add <id> --email <e> --provider office365|gmail|imap [options]
+                                            # crée le compte (comptes.json + vault)
+mozaic-auth remove <id>                     # supprime compte + secrets
 mozaic-auth list                            # comptes + état du token
 mozaic-auth login <id> [--as-android] [--client-id <id>]
 mozaic-auth status [id]                     # détail : validité, exp, scopes

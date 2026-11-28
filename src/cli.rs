@@ -4,7 +4,7 @@
 use std::io::IsTerminal;
 
 use crate::Erreur;
-use crate::comptes::{self, Compte};
+use crate::comptes::{self, Compte, Gmail, Imap, Office365};
 use crate::oauth;
 use crate::token::{self, Statut, TokenSet};
 use crate::vault::Vault;
@@ -54,6 +54,15 @@ pub fn usage() -> String {
     "mozaic-auth — gere les authentifications des comptes mailclient
 
 USAGE:
+  mozaic-auth add <id> --email <e> --provider office365|gmail|imap [options]
+                                                cree le compte (comptes.json + vault)
+                                                office365: --tenant common (defaut),
+                                                  --client-id (defaut: client public Azure CLI)
+                                                gmail: --client-id + --client-secret requis
+                                                imap: --imap-host --imap-port --smtp-host
+                                                  --smtp-port --login requis ; mot de passe via
+                                                  env MOZAIC_AUTH_IMAP_PASSWORD ou stdin
+  mozaic-auth remove <id>                       supprime le compte (json + secrets vault)
   mozaic-auth list                              liste les comptes + etat du token
   mozaic-auth login <id> [--as-android] [--client-id <id>]
                                                 device flow OAuth2 (code a valider)
@@ -79,6 +88,17 @@ pub struct Args {
     pub id: Option<String>,
     pub as_android: bool,
     pub client_id: Option<String>,
+    /// Options --clef valeur génériques (email, provider, tenant, ...).
+    pub opts: Vec<(String, String)>,
+}
+
+impl Args {
+    pub fn opt(&self, nom: &str) -> Option<&str> {
+        self.opts
+            .iter()
+            .find(|(k, _)| k == nom)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 pub fn parser(args: &[String]) -> Result<Args, String> {
@@ -86,15 +106,24 @@ pub fn parser(args: &[String]) -> Result<Args, String> {
     let mut id = None;
     let mut as_android = false;
     let mut client_id = None;
+    let mut opts = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--as-android" | "--android" => as_android = true,
-            "--client-id" => {
-                i += 1;
-                client_id = Some(args.get(i).ok_or("--client-id attend une valeur")?.clone());
-            }
             "--help" | "-h" => return Err("help".into()),
+            autre if autre.starts_with("--") => {
+                let nom = autre.trim_start_matches("--").to_string();
+                i += 1;
+                let val = args
+                    .get(i)
+                    .ok_or_else(|| format!("--{nom} attend une valeur"))?
+                    .clone();
+                if nom == "client-id" {
+                    client_id = Some(val.clone());
+                }
+                opts.push((nom, val));
+            }
             autre if commande.is_empty() => commande = autre.to_string(),
             autre if id.is_none() && !autre.starts_with('-') => id = Some(autre.to_string()),
             autre => return Err(format!("argument inattendu: {autre}")),
@@ -109,6 +138,7 @@ pub fn parser(args: &[String]) -> Result<Args, String> {
         id,
         as_android,
         client_id,
+        opts,
     })
 }
 
@@ -128,6 +158,8 @@ pub fn executer(args: &[String], ui: &Ui) -> i32 {
                 println!("{}", usage());
                 0
             }
+            "add" => cmd_add(&a, ui),
+            "remove" => cmd_remove(&a, ui),
             "list" => cmd_list(ui),
             "login" => cmd_login(&a, ui),
             "status" => cmd_status(&a, ui),
@@ -166,6 +198,267 @@ fn trouver_compte<'a>(comptes: &'a [Compte], a: &Args) -> Result<&'a Compte, Err
             .ok_or_else(|| Erreur("il manque <id> du compte".into()))?;
     comptes::trouver(comptes, &id)
         .ok_or_else(|| Erreur(format!("compte '{id}' inconnu (voir mozaic-auth list)")))
+}
+
+/// Client public Azure CLI : device flow autorisé par Microsoft sans app
+/// enregistrée au préalable (peut être bloqué par certaines policies CA).
+pub const CLIENT_ID_AZURE_CLI: &str = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
+
+fn cmd_add(a: &Args, ui: &Ui) -> i32 {
+    let id = match &a.id {
+        Some(i) if comptes::id_valide(i) => i.clone(),
+        Some(i) => {
+            afficher_erreur(
+                ui,
+                &format!("id '{i}' invalide (a-z 0-9 - _ ., 64 max, pas de point initial)"),
+            );
+            return 2;
+        }
+        None => {
+            afficher_erreur(ui, "il manque <id>");
+            return 2;
+        }
+    };
+    let Some(email) = a.opt("email") else {
+        afficher_erreur(ui, "--email requis");
+        return 2;
+    };
+    let provider = a.opt("provider").unwrap_or("office365");
+    let root = comptes::racine();
+    let mut liste = match comptes::charger(&root) {
+        Ok(l) => l,
+        Err(e) => {
+            // fail-closed : config illisible = on n'écrit rien
+            afficher_erreur(ui, &e);
+            return 1;
+        }
+    };
+    if comptes::trouver(&liste, &id).is_some() {
+        afficher_erreur(
+            ui,
+            &format!("le compte '{id}' existe déjà (remove d'abord ?)"),
+        );
+        return 1;
+    }
+    let mut vault = match Vault::lancer() {
+        Ok(v) => v,
+        Err(e) => {
+            afficher_erreur(ui, &e);
+            return 1;
+        }
+    };
+    let prefix = format!("mailclient.{id}");
+    let mut cles_posees: Vec<String> = Vec::new();
+    let poser = |vault: &mut Vault,
+                 cle: &str,
+                 val: &str,
+                 desc: &str,
+                 cles: &mut Vec<String>|
+     -> Result<(), String> {
+        vault.set(cle, val, desc)?;
+        cles.push(cle.to_string());
+        Ok(())
+    };
+    let compte = match provider {
+        "office365" => {
+            let tenant = a.opt("tenant").unwrap_or("common").to_string();
+            let client_id = a
+                .client_id
+                .clone()
+                .unwrap_or_else(|| CLIENT_ID_AZURE_CLI.to_string());
+            if let Err(e) = poser(
+                &mut vault,
+                &format!("{prefix}.client_id"),
+                &client_id,
+                "client_id OAuth",
+                &mut cles_posees,
+            ) {
+                afficher_erreur(ui, &format!("vault: {e}"));
+                return 1;
+            }
+            Compte::Office365(Office365 {
+                id: id.clone(),
+                email: email.to_string(),
+                tenant,
+                vault_prefix: prefix.clone(),
+            })
+        }
+        "gmail" => {
+            let Some(cid) = a.client_id.clone() else {
+                afficher_erreur(ui, "gmail: --client-id requis (app OAuth Google Cloud)");
+                return 2;
+            };
+            let Some(secret) = a.opt("client-secret") else {
+                afficher_erreur(ui, "gmail: --client-secret requis");
+                return 2;
+            };
+            if let Err(e) = poser(
+                &mut vault,
+                &format!("{prefix}.client_id"),
+                &cid,
+                "client_id OAuth",
+                &mut cles_posees,
+            ) {
+                afficher_erreur(ui, &format!("vault: {e}"));
+                return 1;
+            }
+            if let Err(e) = poser(
+                &mut vault,
+                &format!("{prefix}.client_secret"),
+                secret,
+                "client_secret OAuth",
+                &mut cles_posees,
+            ) {
+                afficher_erreur(ui, &format!("vault: {e}"));
+                return 1;
+            }
+            Compte::Gmail(Gmail {
+                id: id.clone(),
+                email: email.to_string(),
+                vault_prefix: prefix.clone(),
+            })
+        }
+        "imap" => {
+            let (Some(imap_host), Some(smtp_host), Some(login)) =
+                (a.opt("imap-host"), a.opt("smtp-host"), a.opt("login"))
+            else {
+                afficher_erreur(
+                    ui,
+                    "imap: --imap-host --smtp-host --login requis (+ --imap-port --smtp-port, defaut 993/587)",
+                );
+                return 2;
+            };
+            let imap_port = a
+                .opt("imap-port")
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(993);
+            let smtp_port = a
+                .opt("smtp-port")
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(587);
+            let mdp = match std::env::var("MOZAIC_AUTH_IMAP_PASSWORD") {
+                Ok(p) if !p.is_empty() => p,
+                _ => {
+                    eprint!("mot de passe IMAP pour {email} : ");
+                    let mut s = String::new();
+                    use std::io::BufRead;
+                    if let Err(e) = std::io::stdin().lock().read_line(&mut s) {
+                        afficher_erreur(ui, &format!("lecture stdin: {e}"));
+                        return 2;
+                    }
+                    s.trim_end().to_string()
+                }
+            };
+            if mdp.is_empty() {
+                afficher_erreur(ui, "mot de passe vide, abandon");
+                return 2;
+            }
+            let cle_mdp = format!("{prefix}.password");
+            if let Err(e) = poser(
+                &mut vault,
+                &cle_mdp,
+                &mdp,
+                "mot de passe IMAP",
+                &mut cles_posees,
+            ) {
+                afficher_erreur(ui, &format!("vault: {e}"));
+                return 1;
+            }
+            Compte::Imap(Imap {
+                id: id.clone(),
+                email: email.to_string(),
+                imap_host: imap_host.to_string(),
+                imap_port,
+                smtp_host: smtp_host.to_string(),
+                smtp_port,
+                login: login.to_string(),
+                vault_password: cle_mdp,
+            })
+        }
+        autre => {
+            afficher_erreur(
+                ui,
+                &format!("provider '{autre}' inconnu (office365|gmail|imap)"),
+            );
+            return 2;
+        }
+    };
+    liste.push(compte);
+    if let Err(e) = comptes::ecrire(&root, &liste) {
+        // rollback des secrets posés : pas de compte sans config, pas de config orpheline
+        for cle in &cles_posees {
+            let _ = vault.delete(cle);
+        }
+        afficher_erreur(ui, &e);
+        return 1;
+    }
+    println!("{} compte '{id}' ajouté ({provider}, {email})", ui.ok("OK"),);
+    println!("  comptes.json : {}", root.join("comptes.json").display());
+    println!("  vault        : {} (+ secrets)", prefix);
+    println!(
+        "  ensuite      : mozaic-auth login {id}{}",
+        if provider == "office365" {
+            " [--as-android]"
+        } else {
+            ""
+        }
+    );
+    0
+}
+
+fn cmd_remove(a: &Args, ui: &Ui) -> i32 {
+    match ouvrir() {
+        Ok((comptes, mut vault)) => {
+            let c = match trouver_compte(&comptes, a) {
+                Ok(c) => c,
+                Err(e) => {
+                    afficher_erreur(ui, &e.to_string());
+                    return 1;
+                }
+            };
+            let id = c.id().to_string();
+            let cle_mdp = if let Compte::Imap(i) = c {
+                Some(i.vault_password.clone())
+            } else {
+                None
+            };
+            let prefix = c.vault_prefix().map(str::to_string);
+            let liste: Vec<Compte> = comptes.into_iter().filter(|x| x.id() != id).collect();
+            let root = comptes::racine();
+            if let Err(e) = comptes::ecrire(&root, &liste) {
+                afficher_erreur(ui, &e);
+                return 1;
+            }
+            let mut cles: Vec<String> = Vec::new();
+            if let Some(prefix) = &prefix {
+                for suffixe in ["oauth_token", "client_secret", "client_id"] {
+                    cles.push(format!("{prefix}.{suffixe}"));
+                }
+            }
+            if let Some(p) = &cle_mdp {
+                cles.push(p.clone());
+            }
+            let mut supprimes = 0;
+            for cle in &cles {
+                if vault.existe(cle) {
+                    if let Err(e) = vault.delete(cle) {
+                        afficher_erreur(ui, &format!("suppression {cle}: {e}"));
+                        return 1;
+                    }
+                    supprimes += 1;
+                }
+            }
+            println!(
+                "{} compte '{id}' supprimé (comptes.json + {supprimes} secret(s) vault)",
+                ui.ok("OK")
+            );
+            0
+        }
+        Err(e) => {
+            afficher_erreur(ui, &e.0);
+            1
+        }
+    }
 }
 
 fn cmd_list(ui: &Ui) -> i32 {

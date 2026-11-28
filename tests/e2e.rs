@@ -672,3 +672,180 @@ fn e2e_serveur_compromis_ne_fuit_ni_ne_panique() {
 
     let _ = std::fs::remove_dir_all(&env.dir);
 }
+
+#[test]
+fn e2e_add_puis_login_puis_remove() {
+    let _g = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let env = preparer("add");
+    // on repart d'une config vierge
+    std::fs::write(env.dir.join("comptes.json"), "[]").unwrap();
+    std::fs::write(env.vault_fichier.clone(), "{}").unwrap();
+
+    // add office365 avec client_id par défaut (Azure CLI public)
+    let (rc, out, err) = run(
+        &env,
+        &[],
+        &[
+            "add",
+            "pro",
+            "--email",
+            "pro@contoso.com",
+            "--provider",
+            "office365",
+        ],
+    );
+    assert_eq!(rc, 0, "add rc — {out} {err}");
+    assert!(out.contains("pro"), "{out}");
+    let comptes: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(env.dir.join("comptes.json")).unwrap())
+            .unwrap();
+    assert_eq!(comptes[0]["type"], "office365");
+    assert_eq!(comptes[0]["id"], "pro");
+    assert_eq!(comptes[0]["tenant"], "common");
+    let v = vault_contenu(&env);
+    assert_eq!(
+        v["mailclient.pro.client_id"].as_str().unwrap(),
+        "04b07795-8ddb-461a-bbee-02f9e1bf7b46"
+    );
+
+    // login fonctionne juste après le add (device flow, client_id par défaut)
+    let (rc, out, err) = run(&env, &[], &["login", "pro"]);
+    assert_eq!(rc, 0, "login après add — {out} {err}");
+    let v = vault_contenu(&env);
+    assert!(
+        v["mailclient.pro.oauth_token"]
+            .as_str()
+            .unwrap()
+            .contains("access_token")
+    );
+
+    // add en double refusé, config inchangée
+    let (rc, _, err) = run(
+        &env,
+        &[],
+        &["add", "pro", "--email", "x@y.z", "--provider", "office365"],
+    );
+    assert_eq!(rc, 1);
+    assert!(err.contains("existe déjà"), "{err}");
+    let comptes2: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(env.dir.join("comptes.json")).unwrap())
+            .unwrap();
+    assert_eq!(comptes2.as_array().unwrap().len(), 1);
+
+    // id invalide refusé (pas de traversal)
+    let (rc, _, _) = run(
+        &env,
+        &[],
+        &[
+            "add",
+            "../evil",
+            "--email",
+            "e@e.e",
+            "--provider",
+            "office365",
+        ],
+    );
+    assert_eq!(rc, 2);
+
+    // gmail sans client-secret refusé
+    let (rc, _, err) = run(
+        &env,
+        &[],
+        &[
+            "add",
+            "g9",
+            "--email",
+            "g9@gmail.com",
+            "--provider",
+            "gmail",
+            "--client-id",
+            "cid-g9",
+        ],
+    );
+    assert_eq!(rc, 2);
+    assert!(err.contains("client-secret"), "{err}");
+
+    // gmail avec client-id + client-secret OK, secret au vault
+    let (rc, _, err) = run(
+        &env,
+        &[],
+        &[
+            "add",
+            "g9",
+            "--email",
+            "g9@gmail.com",
+            "--provider",
+            "gmail",
+            "--client-id",
+            "cid-g9",
+            "--client-secret",
+            CANARY,
+        ],
+    );
+    assert_eq!(rc, 0, "{err}");
+    let v = vault_contenu(&env);
+    assert_eq!(v["mailclient.g9.client_secret"].as_str().unwrap(), CANARY);
+
+    // imap via env password
+    let (rc, _, err) = run(
+        &env,
+        &[("MOZAIC_AUTH_IMAP_PASSWORD", "mdp-imap-secret".to_string())],
+        &[
+            "add",
+            "im1",
+            "--email",
+            "im1@x.com",
+            "--provider",
+            "imap",
+            "--imap-host",
+            "imap.x.com",
+            "--smtp-host",
+            "smtp.x.com",
+            "--login",
+            "im1@x.com",
+        ],
+    );
+    assert_eq!(rc, 0, "{err}");
+    let v = vault_contenu(&env);
+    assert_eq!(
+        v["mailclient.im1.password"].as_str().unwrap(),
+        "mdp-imap-secret"
+    );
+    // login sur un compte imap → refus nommé
+    let (rc, _, err) = run(&env, &[], &["login", "im1"]);
+    assert_eq!(rc, 1);
+    assert!(err.contains("IMAP"), "{err}");
+
+    // remove supprime le compte + ses secrets
+    let (rc, out, _) = run(&env, &[], &["remove", "pro"]);
+    assert_eq!(rc, 0, "{out}");
+    let comptes3: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(env.dir.join("comptes.json")).unwrap())
+            .unwrap();
+    assert!(
+        comptes3
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["id"] != "pro")
+    );
+    let v = vault_contenu(&env);
+    assert!(v.get("mailclient.pro.oauth_token").is_none());
+    assert!(v.get("mailclient.pro.client_id").is_none());
+
+    // comptes.json corrompu → add refusé, fichier intact (fail-closed)
+    std::fs::write(env.dir.join("comptes.json"), "corrompu {{{").unwrap();
+    let (rc, _, err) = run(
+        &env,
+        &[],
+        &["add", "zz", "--email", "z@z.z", "--provider", "office365"],
+    );
+    assert_eq!(rc, 1);
+    assert!(err.contains("comptes.json"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(env.dir.join("comptes.json")).unwrap(),
+        "corrompu {{{"
+    );
+
+    let _ = std::fs::remove_dir_all(&env.dir);
+}

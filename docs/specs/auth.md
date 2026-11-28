@@ -23,6 +23,18 @@ la sortie du CLI.
 ## 2. Contrat CLI
 
 ```
+mozaic-auth add <id> --email <e> --provider office365|gmail|imap [options]
+                                          # crée le compte : comptes.json (écriture
+                                          # atomique tmp+rename, jamais d'écrasement
+                                          # d'un fichier illisible) + secrets au vault
+                                          # office365: --tenant (défaut common),
+                                          #   --client-id (défaut client public Azure CLI
+                                          #   04b07795-8ddb-461a-bbee-02f9e1bf7b46)
+                                          # gmail: --client-id + --client-secret requis
+                                          # imap: --imap-host/--imap-port/--smtp-host/
+                                          #   --smtp-port/--login ; mdp via env
+                                          #   MOZAIC_AUTH_IMAP_PASSWORD ou stdin
+mozaic-auth remove <id>                   # supprime le compte (json + clés vault)
 mozaic-auth list                          # table des comptes + état token
 mozaic-auth login <id> [--as-android] [--client-id <id>]   # le compte <id> doit exister dans comptes.json (créé via mailclient add_account)
 mozaic-auth status [id]                   # détail token (décodage JWT local, exp/scp)
