@@ -7,4 +7,4 @@ directement, le miroir écraserait la branche.
 `main` est protégée côté serveur (spec 143) : pas de push direct, fusion sur approbation
 du compte `auditeur` au SHA de tête.
 
-Dernier passage du banc de protection : 20261207T113323Z (commit-1).
+Dernier passage du banc de protection : 20261207T113323Z (commit-2).
